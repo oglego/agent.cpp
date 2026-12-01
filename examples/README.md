@@ -10,6 +10,10 @@ The [grammar](./grammar) example demonstrates constraining model output to a GBN
 
 The [lora](./lora) example demonstrates loading a GGUF LoRA adapter onto a model with a configurable scale.
 
+## Server
+
+The [server](./server) example serves an agent over an OpenAI-compatible HTTP API, with server-side tools, parallel slots and streaming, so existing clients and UIs can use it.
+
 ## Shared Utilities
 
 The [shared](./shared) directory contains reusable helper components used across multiple examples. These are **not part of the public API** but can be useful as reference implementations.

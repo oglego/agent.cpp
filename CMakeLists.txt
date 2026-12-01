@@ -194,7 +194,20 @@ if(AGENT_CPP_BUILD_TESTS)
     target_link_libraries(test_chat_parser PRIVATE model ${LLAMA_COMMON_TARGET} llama)
     target_compile_features(test_chat_parser PRIVATE cxx_std_17)
 
+    find_package(Threads REQUIRED)
+    add_executable(test_server tests/test_server.cpp)
+    target_include_directories(test_server PRIVATE
+        src
+        tests
+        examples/server
+        ${LLAMA_SOURCE_DIR}/common
+        ${LLAMA_SOURCE_DIR}/vendor
+    )
+    target_link_libraries(test_server PRIVATE ${LLAMA_COMMON_TARGET} llama Threads::Threads)
+    target_compile_features(test_server PRIVATE cxx_std_17)
+
     add_test(NAME ToolTests COMMAND test_tool)
+    add_test(NAME ServerTests COMMAND test_server)
     add_test(NAME CallbacksTests COMMAND test_callbacks)
     add_test(NAME GrammarTests COMMAND test_grammar)
     add_test(NAME LoraTests COMMAND test_lora)
@@ -216,14 +229,14 @@ if(AGENT_CPP_BUILD_TESTS)
     # On Windows, DLLs are placed in the bin/ directory by llama.cpp
     # We need to add this directory to PATH so tests can find the DLLs
     # A hung test must fail rather than hold the runner until the job limit
-    set_tests_properties(ToolTests CallbacksTests GrammarTests LoraTests ChatParserTests
+    set_tests_properties(ToolTests CallbacksTests GrammarTests LoraTests ChatParserTests ServerTests
         PROPERTIES TIMEOUT 120
     )
 
     if(WIN32)
         # Multi-config generators (Visual Studio) place DLLs in bin/<config>,
         # single-config ones in bin/ - both are on PATH so tests can load them
-        set_tests_properties(ToolTests CallbacksTests GrammarTests LoraTests ChatParserTests PROPERTIES
+        set_tests_properties(ToolTests CallbacksTests GrammarTests LoraTests ChatParserTests ServerTests PROPERTIES
             ENVIRONMENT "PATH=${CMAKE_BINARY_DIR}/bin/${CMAKE_BUILD_TYPE}\;${CMAKE_BINARY_DIR}/bin/Release\;${CMAKE_BINARY_DIR}/bin\;$ENV{PATH}"
         )
     endif()
@@ -309,6 +322,19 @@ if(AGENT_CPP_BUILD_EXAMPLES)
     )
     target_link_libraries(lora-example PRIVATE agent model ${LLAMA_COMMON_TARGET} llama)
     target_compile_features(lora-example PRIVATE cxx_std_17)
+
+    # Server example: OpenAI-compatible HTTP API in front of an agent
+    # (MCP tools are added when MCP support is enabled)
+    find_package(Threads REQUIRED)
+    add_executable(agent-server examples/server/server.cpp)
+    target_include_directories(agent-server PRIVATE src examples/shared examples/server deps/cpp-httplib
+        ${LLAMA_SOURCE_DIR}/common ${LLAMA_SOURCE_DIR}/ggml/include ${LLAMA_SOURCE_DIR}/include ${LLAMA_SOURCE_DIR}/vendor)
+    target_link_libraries(agent-server PRIVATE agent model ${LLAMA_COMMON_TARGET} llama Threads::Threads)
+    target_compile_features(agent-server PRIVATE cxx_std_17)
+    if(AGENT_CPP_BUILD_MCP)
+        target_compile_definitions(agent-server PRIVATE AGENT_SERVER_WITH_MCP)
+        target_link_libraries(agent-server PRIVATE mcp_client)
+    endif()
 
     # MCP client example (requires MCP support)
     if(AGENT_CPP_BUILD_MCP)

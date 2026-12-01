@@ -17,6 +17,8 @@ Building blocks for **local** agents in C++.
 
 - **[Multi-Agent](./examples/multi-agent/README.md)** - Build a multi-agent system with weight sharing where a main agent delegates to specialized sub-agents.
 
+- **[Server](./examples/server/README.md)** - Serve an agent over an OpenAI-compatible HTTP API so existing clients and UIs can use it, with parallel slots and streaming.
+
 - **[Shell](./examples/shell/README.md)** - Allow an agent to write shell scripts to perform multiple actions at once. Demonstrates human-in-the-loop interactions via callbacks.
 
 - **[Tracing](./examples/tracing/README.md)** - Use callbacks to collect a record of the steps of the agent loop with OpenTelemetry.

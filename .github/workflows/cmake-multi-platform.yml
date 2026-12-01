@@ -112,7 +112,7 @@ jobs:
       shell: bash
       run: |
         # Verify each example runs (they exit with code 1 when no model is provided, which is expected)
-        for example in shell-example memory-example multi-agent-example context-engineering-example; do
+        for example in shell-example memory-example multi-agent-example context-engineering-example agent-server; do
           echo "Testing $example..."
           ./$example || test $? -eq 1
           echo "$example executed successfully (printed usage as expected)"

@@ -338,6 +338,13 @@ Model::generate_from_tokens(const std::vector<llama_token>& all_tokens,
         common_prefix++;
     }
 
+    // Always re-decode the last prompt token. Sampling reads the logits of the
+    // most recent decode, which are stale if the whole prompt was already in
+    // the KV cache (e.g. the same prompt sent twice in a row).
+    if (!all_tokens.empty() && common_prefix == all_tokens.size()) {
+        common_prefix--;
+    }
+
     // If tokens diverged, clear KV cache from divergence point onwards
     if (common_prefix < processed_tokens_.size()) {
         llama_memory_t mem = llama_get_memory(ctx_);
@@ -351,7 +358,7 @@ Model::generate_from_tokens(const std::vector<llama_token>& all_tokens,
         size_t batch_size = std::min(all_tokens.size() - i, (size_t)n_batch);
 
         if (n_past_ + (int)batch_size > n_ctx) {
-            throw ModelError("context size exceeded");
+            throw ContextOverflowError("context size exceeded");
         }
 
         std::vector<llama_token> batch_tokens(
@@ -398,7 +405,8 @@ Model::generate_from_tokens(const std::vector<llama_token>& all_tokens,
         response += piece;
 
         if (n_past_ + 1 > n_ctx) {
-            throw ModelError("context size exceeded during generation");
+            throw ContextOverflowError(
+              "context size exceeded during generation");
         }
 
         llama_batch batch = llama_batch_get_one(&new_token_id, 1);

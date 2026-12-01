@@ -29,6 +29,19 @@ class ModelError : public Error
     }
 };
 
+/// @brief The prompt or the generated text does not fit in the context window
+/// A ModelError subclass, so existing `catch (const ModelError&)` handlers keep
+/// working while callers that care (e.g. an HTTP server mapping it to a 400)
+/// can tell it apart from other model failures without matching message text.
+class ContextOverflowError : public ModelError
+{
+  public:
+    explicit ContextOverflowError(const std::string& message)
+      : ModelError(message)
+    {
+    }
+};
+
 /// @brief Error during tool execution
 /// Thrown when a tool encounters an error during execution.
 /// The tool_name() method provides context about which tool failed.
