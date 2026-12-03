@@ -2,6 +2,10 @@
 
 This directory contains example applications demonstrating agent.cpp capabilities.
 
+## Control Vector
+
+The [control-vector](./control-vector) example is a verbosity dial: it steers reply length with a GGUF control vector, changes its strength at runtime from the chat prompt, and reports each reply's word count.
+
 ## Grammar
 
 The [grammar](./grammar) example demonstrates constraining model output to a GBNF grammar, so every response is guaranteed to match a fixed structure. You can also point it at a custom grammar file and root rule.

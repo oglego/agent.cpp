@@ -3,6 +3,7 @@
 #include "error.h"
 #include <algorithm>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 
@@ -173,6 +174,12 @@ Model::initialize_context(const ModelConfig& model_config)
         }
     }
 
+    if (!model_config.control_vectors.empty()) {
+        apply_control_vectors(model_config.control_vectors,
+                              model_config.control_vector_layer_start,
+                              model_config.control_vector_layer_end);
+    }
+
     sampler_ = llama_sampler_chain_init(llama_sampler_chain_default_params());
 
     if (!model_config.grammar.empty()) {
@@ -203,6 +210,96 @@ Model::initialize_context(const ModelConfig& model_config)
                             llama_sampler_init_temp(model_config.temp));
     llama_sampler_chain_add(sampler_,
                             llama_sampler_init_dist(model_config.seed));
+}
+
+void
+Model::apply_control_vectors(const std::vector<ControlVectorConfig>& vectors,
+                             int layer_start,
+                             int layer_end)
+{
+    if (vectors.empty()) {
+        // A null buffer disables the current control vector
+        if (llama_set_adapter_cvec(ctx_, nullptr, 0, 0, 0, 0) != 0) {
+            throw ModelError("failed to clear control vector");
+        }
+        return;
+    }
+
+    // Everything up to the final llama_set_adapter_cvec() call can fail
+    // without touching ctx_, and that call itself rejects a mismatched
+    // embedding size before modifying any state, so a failure anywhere leaves
+    // the previously applied vector in effect.
+    const int32_t n_layer = llama_model_n_layer(weights_->get_model());
+    const ControlVectorLayerRange range =
+      validate_control_vector_config(vectors, layer_start, layer_end, n_layer);
+
+    std::vector<common_control_vector_load_info> infos;
+    infos.reserve(vectors.size());
+    for (const ControlVectorConfig& vector : vectors) {
+        infos.push_back({ vector.scale, vector.path });
+    }
+
+    // Scales each file and sums them into one n_embd x (n_layer - 1) buffer
+    common_control_vector_data cvec = common_control_vector_load(infos);
+    if (cvec.n_embd == -1) {
+        throw ModelError("failed to load control vector(s)");
+    }
+
+    const int32_t model_n_embd = llama_model_n_embd(weights_->get_model());
+    if (cvec.n_embd != model_n_embd) {
+        throw ModelError(
+          "control vector embedding size " + std::to_string(cvec.n_embd) +
+          " does not match the model's " + std::to_string(model_n_embd) +
+          " (was it generated for a different model?)");
+    }
+
+    // The buffer holds layers 1..N at [0..N). A model with n_layer layers
+    // only has steerable layers 1..n_layer-1, so directions at or beyond
+    // n_layer belong to a different model and would be silently dropped below.
+    const size_t vector_layers =
+      cvec.data.size() / static_cast<size_t>(cvec.n_embd);
+    if (vector_layers >= static_cast<size_t>(n_layer)) {
+        fprintf(stderr,
+                "warning: control vector has directions up to layer %zu but "
+                "the model only has %d layers; extra layers are ignored "
+                "(was it generated for a different model?)\n",
+                vector_layers,
+                n_layer);
+    }
+
+    // llama_set_adapter_cvec() only overwrites layers present in the buffer;
+    // an in-range layer missing from a shorter buffer would keep the values
+    // of whatever vector was applied before. Zero-pad to the full model depth
+    // so replacing a longer vector clears those layers. (Layers outside
+    // [start, end] are never applied, so they need no clearing.)
+    cvec.data.resize(
+      static_cast<size_t>(cvec.n_embd) * static_cast<size_t>(n_layer), 0.0F);
+
+    if (llama_set_adapter_cvec(ctx_,
+                               cvec.data.data(),
+                               cvec.data.size(),
+                               cvec.n_embd,
+                               range.start,
+                               range.end) != 0) {
+        throw ModelError("failed to apply control vector to context");
+    }
+}
+
+void
+Model::set_control_vectors(const std::vector<ControlVectorConfig>& vectors,
+                           int layer_start,
+                           int layer_end)
+{
+    apply_control_vectors(vectors, layer_start, layer_end);
+
+    config_.control_vectors = vectors;
+    config_.control_vector_layer_start = layer_start;
+    config_.control_vector_layer_end = layer_end;
+
+    // Cached activations were computed under the previous vector
+    llama_memory_clear(llama_get_memory(ctx_), true);
+    processed_tokens_.clear();
+    n_past_ = 0;
 }
 
 std::vector<llama_token>
@@ -413,18 +510,80 @@ Model::generate_from_tokens(const std::vector<llama_token>& all_tokens,
     return response;
 }
 
+namespace {
+
+// Records which control vectors a prompt cache was computed under. An empty
+// fingerprint (no control vectors) is represented by the absence of the file,
+// so caches written before this sidecar existed stay valid for models without
+// control vectors.
+std::string
+cache_fingerprint_path(const std::string& cache_path)
+{
+    return cache_path + ".cvec";
+}
+
+bool
+write_cache_fingerprint(const std::string& cache_path,
+                        const std::string& fingerprint)
+{
+    const std::string path = cache_fingerprint_path(cache_path);
+    if (fingerprint.empty()) {
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+        return true;
+    }
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out << fingerprint;
+    return out.good();
+}
+
+std::string
+read_cache_fingerprint(const std::string& cache_path)
+{
+    std::ifstream in(cache_fingerprint_path(cache_path), std::ios::binary);
+    if (!in) {
+        return {};
+    }
+    std::ostringstream contents;
+    contents << in.rdbuf();
+    return contents.str();
+}
+
+} // namespace
+
 bool
 Model::save_cache(const std::string& cache_path)
 {
-    return llama_state_save_file(ctx_,
-                                 cache_path.c_str(),
-                                 processed_tokens_.data(),
-                                 processed_tokens_.size());
+    if (!llama_state_save_file(ctx_,
+                               cache_path.c_str(),
+                               processed_tokens_.data(),
+                               processed_tokens_.size())) {
+        return false;
+    }
+    return write_cache_fingerprint(
+      cache_path,
+      control_vector_fingerprint(config_.control_vectors,
+                                 config_.control_vector_layer_start,
+                                 config_.control_vector_layer_end));
 }
 
 std::vector<llama_token>
 Model::load_cache(const std::string& cache_path)
 {
+    // Cached activations are only valid under the control vectors they were
+    // computed with. Check before touching the context.
+    const std::string expected =
+      control_vector_fingerprint(config_.control_vectors,
+                                 config_.control_vector_layer_start,
+                                 config_.control_vector_layer_end);
+    if (read_cache_fingerprint(cache_path) != expected) {
+        fprintf(stderr,
+                "warning: ignoring prompt cache '%s': it was created with "
+                "different control vector settings\n",
+                cache_path.c_str());
+        return {};
+    }
+
     // Start with a reasonable capacity, will be resized based on actual count
     std::vector<llama_token> tokens(llama_n_ctx(ctx_));
     size_t n_token_count_out = 0;

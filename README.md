@@ -9,6 +9,8 @@ Building blocks for **local** agents in C++.
 
 - **[Context Engineering](./examples/context-engineering/README.md)** - Use callbacks to manipulate the context between iterations of the agent loop.
 
+- **[Control Vector](./examples/control-vector/README.md)** - A verbosity dial: steer reply length with a GGUF control vector and adjust its strength live during a chat.
+
 - **[Grammar](./examples/grammar/README.md)** - Constrain model output to a GBNF grammar so every response matches a fixed structure.
 
 - **[LoRA](./examples/lora/README.md)** - Apply a GGUF LoRA adapter to a model with a configurable scale.
@@ -105,6 +107,25 @@ Multiple adapters may be stacked by adding more entries; each is scaled independ
 
 > [!NOTE]
 > Prompt cache files do not record which adapters were active when they were created. If you use `load_or_create_cache`, use a separate cache file for each adapter setup (paths and scales), or delete the cache after changing adapters; otherwise the stale cache is silently reused.
+
+### Control vectors
+
+A [control vector](https://github.com/ggml-org/llama.cpp/pull/5970) steers the model by adding a learned direction to the hidden state at each layer, without fine-tuning. Like LoRA adapters, each `Model` applies its own control vectors to its context, so agents sharing the same `ModelWeights` can be steered differently:
+
+```cpp
+ModelConfig config;
+config.control_vectors = {
+    { "path/to/vector.gguf", 0.8F },  // path, scale (defaults to 1.0)
+};
+config.control_vector_layer_start = 10; // optional, inclusive, defaults to 1
+config.control_vector_layer_end = 20;   // optional, defaults to the last layer
+// -1 (CONTROL_VECTOR_DEFAULT_LAYER) selects the default; 0 is rejected
+```
+
+Multiple vectors are scaled individually and summed. Vectors can be generated with llama.cpp's `llama-cvector-generator` tool. See the [Control Vector example](./examples/control-vector/README.md) for a full working demo. To change or remove the vector on an existing model, call `model->set_control_vectors({...})` (an empty list removes it).
+
+> [!NOTE]
+> Changing the control vector invalidates the KV cache, so `set_control_vectors` clears it and the next call reprocesses the full prompt. Prompt cache files record the control vector setup (paths, scales, layer range and each vector file's size and modification time) in a `<cache>.cvec` sidecar file. If you use `load_or_create_cache` and the setup has changed since the cache was written, the cache is ignored with a warning and recreated, so keep the sidecar next to its cache file when copying or moving it.
 
 ## Tools
 

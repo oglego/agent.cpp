@@ -1,6 +1,7 @@
 #pragma once
 
 #include "chat.h"
+#include "control_vector.h"
 #include "llama.h"
 #include <algorithm>
 #include <functional>
@@ -49,6 +50,17 @@ struct ModelConfig
     // loaded from the shared ModelWeights' base model, so different Model
     // instances sharing the same weights can each carry their own set.
     std::vector<LoraAdapterConfig> loras;
+    // Optional control vectors applied to this Model's context. Each file is
+    // scaled by its own strength and all are summed into a single vector. The
+    // vector lives on the context, so Model instances sharing the same
+    // ModelWeights can each carry a different one.
+    std::vector<ControlVectorConfig> control_vectors;
+    // Inclusive range of layers the control vector is applied to, indexed like
+    // the "direction.N" tensors in the vector file (layer 0 is never steered).
+    // CONTROL_VECTOR_DEFAULT_LAYER (-1) means "layer 1" (start) or "last
+    // layer" (end); 0 and values below -1 are rejected.
+    int control_vector_layer_start = CONTROL_VECTOR_DEFAULT_LAYER;
+    int control_vector_layer_end = CONTROL_VECTOR_DEFAULT_LAYER;
 };
 
 /// Reads a GBNF file into a string for ModelConfig::grammar
@@ -203,13 +215,37 @@ class Model
         return loras_;
     }
 
+    /// @brief Replace this Model's control vectors at runtime
+    /// @param vectors Control vectors to apply; an empty list removes the
+    ///        current vector
+    /// @param layer_start Inclusive first layer, or
+    ///        CONTROL_VECTOR_DEFAULT_LAYER for layer 1 (layer 0 is never
+    ///        steered)
+    /// @param layer_end Inclusive last layer, or CONTROL_VECTOR_DEFAULT_LAYER
+    ///        for the last layer
+    /// @throws agent_cpp::ModelError if a vector cannot be loaded, does not
+    ///         match the model, or the layer range is invalid; the previous
+    ///         vector stays in effect
+    ///
+    /// On success the KV cache is cleared, because cached activations were
+    /// computed under the previous vector. The next generate() call therefore
+    /// reprocesses the full prompt.
+    void set_control_vectors(const std::vector<ControlVectorConfig>& vectors,
+                             int layer_start = CONTROL_VECTOR_DEFAULT_LAYER,
+                             int layer_end = CONTROL_VECTOR_DEFAULT_LAYER);
+
     // Save the current KV cache state (processed_tokens) to a file
     // Returns true on success, false on failure
+    // When control vectors are active, a "<cache_path>.cvec" sidecar file
+    // records the setup so load_cache() can reject a cache made under a
+    // different one; without control vectors any stale sidecar is removed.
     bool save_cache(const std::string& cache_path);
 
     // Load KV cache state from a file
     // Returns the tokens that were cached, or empty vector on failure
     // The loaded state will be applied to the context
+    // Also returns an empty vector (a cache miss) when the cache was created
+    // under different control vector settings than this Model currently has.
     std::vector<llama_token> load_cache(const std::string& cache_path);
 
   private:
@@ -222,6 +258,13 @@ class Model
     Model() = default;
 
     void initialize_context(const ModelConfig& model_config);
+
+    // Validates, loads and applies control vectors to ctx_ (empty list clears
+    // them). Does not touch the KV cache. Throws ModelError on failure, in
+    // which case ctx_ is left unchanged.
+    void apply_control_vectors(const std::vector<ControlVectorConfig>& vectors,
+                               int layer_start,
+                               int layer_end);
 
     std::shared_ptr<ModelWeights> weights_;
     llama_context* ctx_ = nullptr;

@@ -59,7 +59,7 @@ else()
     message(STATUS "Using system-installed llama.cpp")
 endif()
 
-add_library(model STATIC src/model.cpp)
+add_library(model STATIC src/model.cpp src/control_vector.cpp)
 add_library(agent-cpp::model ALIAS model)
 target_include_directories(model
     PUBLIC
@@ -166,6 +166,18 @@ if(AGENT_CPP_BUILD_TESTS)
     target_link_libraries(test_lora PRIVATE model ${LLAMA_COMMON_TARGET} llama)
     target_compile_features(test_lora PRIVATE cxx_std_17)
 
+    add_executable(test_control_vector tests/test_control_vector.cpp)
+    target_include_directories(test_control_vector PRIVATE
+        src
+        tests
+        ${LLAMA_SOURCE_DIR}/common
+        ${LLAMA_SOURCE_DIR}/ggml/include
+        ${LLAMA_SOURCE_DIR}/include
+        ${LLAMA_SOURCE_DIR}/vendor
+    )
+    target_link_libraries(test_control_vector PRIVATE model ${LLAMA_COMMON_TARGET} llama)
+    target_compile_features(test_control_vector PRIVATE cxx_std_17)
+
     add_executable(test_callbacks tests/test_callbacks.cpp)
     target_include_directories(test_callbacks PRIVATE
         src
@@ -198,6 +210,7 @@ if(AGENT_CPP_BUILD_TESTS)
     add_test(NAME CallbacksTests COMMAND test_callbacks)
     add_test(NAME GrammarTests COMMAND test_grammar)
     add_test(NAME LoraTests COMMAND test_lora)
+    add_test(NAME ControlVectorTests COMMAND test_control_vector)
     add_test(NAME ChatParserTests COMMAND test_chat_parser)
 
     if(AGENT_CPP_BUILD_MCP)
@@ -310,6 +323,19 @@ if(AGENT_CPP_BUILD_EXAMPLES)
     target_link_libraries(lora-example PRIVATE agent model ${LLAMA_COMMON_TARGET} llama)
     target_compile_features(lora-example PRIVATE cxx_std_17)
 
+    # Control vector example
+    add_executable(control-vector-example examples/control-vector/control-vector.cpp)
+    target_include_directories(control-vector-example PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/examples/shared
+        ${LLAMA_SOURCE_DIR}/common
+        ${LLAMA_SOURCE_DIR}/ggml/include
+        ${LLAMA_SOURCE_DIR}/include
+        ${LLAMA_SOURCE_DIR}/vendor
+    )
+    target_link_libraries(control-vector-example PRIVATE agent model ${LLAMA_COMMON_TARGET} llama)
+    target_compile_features(control-vector-example PRIVATE cxx_std_17)
+
     # MCP client example (requires MCP support)
     if(AGENT_CPP_BUILD_MCP)
         add_executable(mcp-example examples/mcp/mcp.cpp)
@@ -342,6 +368,7 @@ if(AGENT_CPP_INSTALL)
     set(INSTALL_HEADERS
         src/agent.h
         src/callbacks.h
+        src/control_vector.h
         src/error.h
         src/model.h
         src/tool.h
