@@ -9,6 +9,8 @@ Building blocks for **local** agents in C++.
 
 - **[Context Engineering](./examples/context-engineering/README.md)** - Use callbacks to manipulate the context between iterations of the agent loop.
 
+- **[Control Vectors](./examples/cvector/README.md)** - Two agents share one set of weights and debate, steered in opposite directions by a control vector.
+
 - **[Grammar](./examples/grammar/README.md)** - Constrain model output to a GBNF grammar so every response matches a fixed structure.
 
 - **[LoRA](./examples/lora/README.md)** - Apply a GGUF LoRA adapter to a model with a configurable scale.
@@ -105,6 +107,24 @@ Multiple adapters may be stacked by adding more entries; each is scaled independ
 
 > [!NOTE]
 > Prompt cache files do not record which adapters were active when they were created. If you use `load_or_create_cache`, use a separate cache file for each adapter setup (paths and scales), or delete the cache after changing adapters; otherwise the stale cache is silently reused.
+
+### Control vectors
+
+Each `Model` can apply [control vectors](https://github.com/ggml-org/llama.cpp/pull/5970) that steer its behavior without fine-tuning. Agents sharing the same base weights can each be steered differently:
+
+```cpp
+ModelConfig config;
+config.control_vectors = {
+    { "path/to/vector.gguf", 1.0F },  // path, scale (defaults to 1.0)
+};
+
+auto model = Model::create_with_weights(shared_weights, config);
+```
+
+Multiple vectors are scaled independently and summed. Use `control_vector_layer_start` and `control_vector_layer_end` to limit which layers are steered. See the [control vector example](./examples/cvector/README.md) for instructions on generating a vector.
+
+> [!NOTE]
+> Prompt cache files do not record which control vectors were active when they were created. If you use `load_or_create_cache`, use a separate cache file for each control vector setup, or delete the cache after changing it; otherwise the stale cache is silently reused.
 
 ## Tools
 

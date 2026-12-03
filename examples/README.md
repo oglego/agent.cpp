@@ -2,6 +2,10 @@
 
 This directory contains example applications demonstrating agent.cpp capabilities.
 
+## Control Vectors
+
+The [cvector](./cvector) example runs a debate between two agents on shared weights, steered in opposite directions by one control vector, with an unsteered moderator.
+
 ## Grammar
 
 The [grammar](./grammar) example demonstrates constraining model output to a GBNF grammar, so every response is guaranteed to match a fixed structure. You can also point it at a custom grammar file and root rule.

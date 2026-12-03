@@ -1,5 +1,6 @@
 #include "model.h"
 #include "chat.h"
+#include "common.h"
 #include "error.h"
 #include <algorithm>
 #include <cstdio>
@@ -170,6 +171,41 @@ Model::initialize_context(const ModelConfig& model_config)
         if (llama_set_adapters_lora(
               ctx_, loras_.data(), loras_.size(), scales.data()) != 0) {
             throw ModelError("failed to apply LoRA adapters to context");
+        }
+    }
+
+    if (!model_config.control_vectors.empty()) {
+        std::vector<common_control_vector_load_info> load_infos;
+        load_infos.reserve(model_config.control_vectors.size());
+        for (const ControlVectorConfig& cvec_config :
+             model_config.control_vectors) {
+            load_infos.push_back({ cvec_config.scale, cvec_config.path });
+        }
+        common_control_vector_data cvec =
+          common_control_vector_load(load_infos);
+        if (cvec.n_embd == -1) {
+            throw ModelError("failed to load control vector");
+        }
+
+        const int n_layer = llama_model_n_layer(weights_->get_model());
+        const int layer_start = model_config.control_vector_layer_start;
+        const int layer_end = model_config.control_vector_layer_end;
+        const int il_start = layer_start == -1 ? 1 : layer_start;
+        const int il_end = layer_end == -1 ? n_layer : layer_end;
+        if (il_start < 1 || il_start > il_end || il_end > n_layer) {
+            throw ModelError("invalid control vector layer range");
+        }
+
+        // llama.cpp leaves layers missing from a short buffer uninitialized,
+        // so zero-pad to the full model depth
+        cvec.data.resize(static_cast<size_t>(cvec.n_embd) * n_layer, 0.0F);
+        if (llama_set_adapter_cvec(ctx_,
+                                   cvec.data.data(),
+                                   cvec.data.size(),
+                                   cvec.n_embd,
+                                   il_start,
+                                   il_end) != 0) {
+            throw ModelError("failed to apply control vector to context");
         }
     }
 

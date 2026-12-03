@@ -22,6 +22,13 @@ struct LoraAdapterConfig
     float scale = 1.0F;
 };
 
+// Control vector configuration
+struct ControlVectorConfig
+{
+    std::string path;
+    float scale = 1.0F;
+};
+
 // Model configuration with sensible defaults
 struct ModelConfig
 {
@@ -49,6 +56,13 @@ struct ModelConfig
     // loaded from the shared ModelWeights' base model, so different Model
     // instances sharing the same weights can each carry their own set.
     std::vector<LoraAdapterConfig> loras;
+    // Optional control vectors applied to this Model's context. Each is scaled
+    // independently and they are summed. Model instances sharing the same
+    // ModelWeights can each carry their own.
+    std::vector<ControlVectorConfig> control_vectors;
+    // Inclusive layer range to steer. -1 means the first (1) or last layer.
+    int control_vector_layer_start = -1;
+    int control_vector_layer_end = -1;
 };
 
 /// Reads a GBNF file into a string for ModelConfig::grammar
