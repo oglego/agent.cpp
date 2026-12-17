@@ -6,6 +6,10 @@ This directory contains example applications demonstrating agent.cpp capabilitie
 
 The [grammar](./grammar) example demonstrates constraining model output to a GBNF grammar, so every response is guaranteed to match a fixed structure. You can also point it at a custom grammar file and root rule.
 
+## Control Vector
+
+The [control-vector](./control-vector) example demonstrates applying a GGUF control vector to a model with a configurable scale.
+
 ## LoRA
 
 The [lora](./lora) example demonstrates loading a GGUF LoRA adapter onto a model with a configurable scale.

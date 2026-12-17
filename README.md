@@ -9,6 +9,8 @@ Building blocks for **local** agents in C++.
 
 - **[Context Engineering](./examples/context-engineering/README.md)** - Use callbacks to manipulate the context between iterations of the agent loop.
 
+- **[Control Vector](./examples/control-vector/README.md)** - Steer a model with a GGUF control vector at a configurable scale.
+
 - **[Grammar](./examples/grammar/README.md)** - Constrain model output to a GBNF grammar so every response matches a fixed structure.
 
 - **[LoRA](./examples/lora/README.md)** - Apply a GGUF LoRA adapter to a model with a configurable scale.
@@ -105,6 +107,24 @@ Multiple adapters may be stacked by adding more entries; each is scaled independ
 
 > [!NOTE]
 > Prompt cache files do not record which adapters were active when they were created. If you use `load_or_create_cache`, use a separate cache file for each adapter setup (paths and scales), or delete the cache after changing adapters; otherwise the stale cache is silently reused.
+
+### Control vectors
+
+Each `Model` can apply [control vectors](https://github.com/ggml-org/llama.cpp/tree/master/tools/cvector-generator) (GGUF) to steer its behavior without changing the shared weights:
+
+```cpp
+ModelConfig config;
+config.control_vectors = {
+    { "path/to/vector.gguf", 0.8F },  // path, scale (defaults to 1.0)
+};
+config.control_vector_layer_start = 10;  // optional, inclusive
+config.control_vector_layer_end = 31;    // optional, inclusive
+```
+
+> [!NOTE]
+> Prompt cache files do not record control vectors. Use a separate cache file for each combination of paths, scales and layer range.
+
+See the [Control Vector example](./examples/control-vector/README.md) to generate a vector and try it.
 
 ## Tools
 

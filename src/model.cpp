@@ -1,5 +1,6 @@
 #include "model.h"
 #include "chat.h"
+#include "common.h"
 #include "error.h"
 #include <algorithm>
 #include <cstdio>
@@ -170,6 +171,38 @@ Model::initialize_context(const ModelConfig& model_config)
         if (llama_set_adapters_lora(
               ctx_, loras_.data(), loras_.size(), scales.data()) != 0) {
             throw ModelError("failed to apply LoRA adapters to context");
+        }
+    }
+
+    if (!model_config.control_vectors.empty()) {
+        std::vector<common_control_vector_load_info> load_infos;
+        load_infos.reserve(model_config.control_vectors.size());
+        for (const ControlVectorConfig& cv : model_config.control_vectors) {
+            load_infos.push_back({ cv.scale, cv.path });
+        }
+
+        const auto cvec = common_control_vector_load(load_infos);
+        if (cvec.n_embd == -1) {
+            throw ModelError("failed to load control vectors");
+        }
+
+        const int start = model_config.control_vector_layer_start > 0
+                            ? model_config.control_vector_layer_start
+                            : 1;
+        const int end = model_config.control_vector_layer_end > 0
+                          ? model_config.control_vector_layer_end
+                          : llama_model_n_layer(weights_->get_model());
+        if (start > end) {
+            throw ModelError("invalid control vector layer range");
+        }
+
+        if (llama_set_adapter_cvec(ctx_,
+                                   cvec.data.data(),
+                                   cvec.data.size(),
+                                   cvec.n_embd,
+                                   start,
+                                   end) != 0) {
+            throw ModelError("failed to apply control vectors to context");
         }
     }
 
