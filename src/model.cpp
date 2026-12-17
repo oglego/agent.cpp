@@ -1,10 +1,13 @@
 #include "model.h"
 #include "chat.h"
+#include "common.h"
 #include "error.h"
 #include <algorithm>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
+#include <string>
 
 namespace agent_cpp {
 
@@ -24,6 +27,51 @@ load_grammar_file(const std::string& grammar_path)
         throw ModelError("grammar file '" + grammar_path + "' is empty");
     }
     return grammar;
+}
+
+ControlVectorLayerRange
+resolve_control_vector_layer_range(std::optional<int> start,
+                                   std::optional<int> end,
+                                   int n_layer)
+{
+    const int resolved_start = start.value_or(1);
+    const int resolved_end = end.value_or(n_layer);
+    const std::string valid_range = "[1, " + std::to_string(n_layer) + "]";
+
+    if (resolved_start < 1 || resolved_start > n_layer) {
+        throw ModelError("control vector layer start " +
+                         std::to_string(resolved_start) +
+                         " is outside the valid range " + valid_range);
+    }
+    if (resolved_end < 1 || resolved_end > n_layer) {
+        throw ModelError("control vector layer end " +
+                         std::to_string(resolved_end) +
+                         " is outside the valid range " + valid_range);
+    }
+    if (resolved_start > resolved_end) {
+        throw ModelError(
+          "control vector layer start " + std::to_string(resolved_start) +
+          " is greater than layer end " + std::to_string(resolved_end));
+    }
+    return { resolved_start, resolved_end };
+}
+
+std::vector<float>
+combine_control_vector_data(const std::vector<ScaledControlVectorData>& parts)
+{
+    std::vector<float> combined;
+    for (const ScaledControlVectorData& part : parts) {
+        if (part.scale == 0.0F || part.data == nullptr) {
+            continue;
+        }
+        if (combined.size() < part.data->size()) {
+            combined.resize(part.data->size(), 0.0F);
+        }
+        for (size_t i = 0; i < part.data->size(); i++) {
+            combined[i] += (*part.data)[i] * part.scale;
+        }
+    }
+    return combined;
 }
 
 std::shared_ptr<ModelWeights>
@@ -56,6 +104,45 @@ ModelWeights::~ModelWeights()
     if (model_ != nullptr) {
         llama_model_free(model_);
     }
+}
+
+std::shared_ptr<const common_control_vector_data>
+ModelWeights::get_control_vector(const std::string& path)
+{
+    // Key by canonical path so different spellings of the same file share an
+    // entry. weakly_canonical tolerates paths that do not exist yet; on any
+    // error fall back to the path as given and let the loader report it.
+    std::error_code ec;
+    const std::filesystem::path canonical =
+      std::filesystem::weakly_canonical(path, ec);
+    const std::string key = ec ? path : canonical.string();
+
+    std::lock_guard<std::mutex> lock(control_vectors_mutex_);
+
+    const auto cached = control_vectors_.find(key);
+    if (cached != control_vectors_.end()) {
+        return cached->second;
+    }
+
+    std::vector<common_control_vector_load_info> load_infos;
+    load_infos.push_back({ 1.0F, path });
+    common_control_vector_data cvec = common_control_vector_load(load_infos);
+    if (cvec.n_embd == -1) {
+        throw ModelError("failed to load control vector '" + path + "'");
+    }
+
+    const int model_n_embd = llama_model_n_embd(model_);
+    if (cvec.n_embd != model_n_embd) {
+        throw ModelError("control vector '" + path + "' has embedding size " +
+                         std::to_string(cvec.n_embd) + " but the model has " +
+                         std::to_string(model_n_embd) +
+                         "; it was probably generated for a different model");
+    }
+
+    auto shared =
+      std::make_shared<const common_control_vector_data>(std::move(cvec));
+    control_vectors_.emplace(key, shared);
+    return shared;
 }
 
 std::shared_ptr<Model>
@@ -170,6 +257,50 @@ Model::initialize_context(const ModelConfig& model_config)
         if (llama_set_adapters_lora(
               ctx_, loras_.data(), loras_.size(), scales.data()) != 0) {
             throw ModelError("failed to apply LoRA adapters to context");
+        }
+    }
+
+    const bool has_layer_range =
+      model_config.control_vector_layer_start.has_value() ||
+      model_config.control_vector_layer_end.has_value();
+    if (!model_config.control_vectors.empty() || has_layer_range) {
+        const int n_layer = llama_model_n_layer(weights_->get_model());
+        // Validate the range before reading any vector files. This also runs
+        // when no vectors are configured, so a bad range is never ignored.
+        const ControlVectorLayerRange range =
+          resolve_control_vector_layer_range(
+            model_config.control_vector_layer_start,
+            model_config.control_vector_layer_end,
+            n_layer);
+
+        // Load (and validate) every vector, including scale-0 entries, so a
+        // bad path or wrong-model file is reported regardless of its scale
+        std::vector<std::shared_ptr<const common_control_vector_data>> loaded;
+        std::vector<ScaledControlVectorData> parts;
+        loaded.reserve(model_config.control_vectors.size());
+        parts.reserve(model_config.control_vectors.size());
+        for (const ControlVectorConfig& cv : model_config.control_vectors) {
+            loaded.push_back(weights_->get_control_vector(cv.path));
+            parts.push_back({ &loaded.back()->data, cv.scale });
+        }
+
+        // Nothing to apply if every scale is 0: an unset control vector is
+        // equivalent to an all-zero one
+        const std::vector<float> combined = combine_control_vector_data(parts);
+        if (!combined.empty()) {
+            // get_control_vector() has already checked each vector's
+            // embedding size against the model
+            if (llama_set_adapter_cvec(
+                  ctx_,
+                  combined.data(),
+                  combined.size(),
+                  llama_model_n_embd(weights_->get_model()),
+                  range.start,
+                  range.end) != 0) {
+                throw ModelError(
+                  "failed to apply control vectors to context (see the "
+                  "llama.cpp log for details)");
+            }
         }
     }
 

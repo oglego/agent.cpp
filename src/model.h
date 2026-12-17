@@ -5,10 +5,15 @@
 #include <algorithm>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
+
+// Defined in llama.cpp's common.h
+struct common_control_vector_data;
 
 namespace agent_cpp {
 
@@ -17,6 +22,13 @@ using ResponseCallback = std::function<void(const std::string& chunk)>;
 
 // LoRA adapter configuration
 struct LoraAdapterConfig
+{
+    std::string path;
+    float scale = 1.0F;
+};
+
+// Control vector configuration
+struct ControlVectorConfig
 {
     std::string path;
     float scale = 1.0F;
@@ -49,7 +61,52 @@ struct ModelConfig
     // loaded from the shared ModelWeights' base model, so different Model
     // instances sharing the same weights can each carry their own set.
     std::vector<LoraAdapterConfig> loras;
+    // Optional control vectors, scaled, summed and applied to this Model's
+    // context. Each file is parsed once per ModelWeights and cached (keyed by
+    // canonical path), so Models sharing weights do not re-read it. Entries
+    // with a scale of 0 are still loaded and validated but contribute nothing.
+    std::vector<ControlVectorConfig> control_vectors;
+    // Inclusive, 1-based layer range the control vectors apply to (layer 0
+    // never carries a vector). When unset, the range starts at layer 1 and
+    // ends at the model's last layer. Explicit values must satisfy
+    // 1 <= start <= end <= n_layer, otherwise Model creation throws
+    // ModelError. The range is validated whenever either bound is set, even
+    // if control_vectors is empty, so a misconfigured range is not silently
+    // ignored.
+    std::optional<int> control_vector_layer_start = std::nullopt;
+    std::optional<int> control_vector_layer_end = std::nullopt;
 };
+
+/// Inclusive layer range a control vector is applied to
+struct ControlVectorLayerRange
+{
+    int start;
+    int end;
+};
+
+/// Resolves ModelConfig::control_vector_layer_start/end against a model's
+/// layer count: unset start becomes 1, unset end becomes @p n_layer.
+/// @throws ModelError if a value is outside [1, n_layer] or start > end
+ControlVectorLayerRange
+resolve_control_vector_layer_range(std::optional<int> start,
+                                   std::optional<int> end,
+                                   int n_layer);
+
+/// One control vector's raw data (layers 1..n, n_embd floats per layer) and
+/// the scale to apply to it
+struct ScaledControlVectorData
+{
+    const std::vector<float>* data;
+    float scale;
+};
+
+/// Sums scaled control vector data element-wise. Vectors may cover different
+/// numbers of layers; layers a vector does not cover contribute nothing.
+/// Entries with a scale of 0 are skipped.
+/// @return the combined data, or an empty vector if there is nothing to apply
+///         (no entries, or every scale is 0)
+std::vector<float>
+combine_control_vector_data(const std::vector<ScaledControlVectorData>& parts);
 
 /// Reads a GBNF file into a string for ModelConfig::grammar
 /// @throws ModelError if the file cannot be opened or is empty
@@ -115,11 +172,30 @@ class ModelWeights
         return llama_model_get_vocab(model_);
     }
 
+    /// @brief Load a GGUF control vector, parsing each path at most once
+    /// @param path Path to the GGUF control vector
+    /// @return Shared, immutable, unscaled vector data. Cached for the
+    ///         lifetime of these weights, keyed by canonical path (so
+    ///         "./v.gguf" and "v.gguf" share an entry). Edits to the file
+    ///         after the first load are not picked up.
+    /// @throws agent_cpp::ModelError if the file cannot be loaded or was
+    ///         generated for a model with a different embedding size
+    [[nodiscard]] std::shared_ptr<const common_control_vector_data>
+    get_control_vector(const std::string& path);
+
   private:
     ModelWeights() = default;
 
     llama_model* model_ = nullptr;
     std::shared_ptr<common_chat_templates> templates_;
+    // Held for the whole of get_control_vector(), including the file read, so
+    // concurrent Models requesting the same path parse it once. Loads of
+    // different paths therefore serialize, which is acceptable because this
+    // only runs while a Model is being created.
+    std::mutex control_vectors_mutex_;
+    std::unordered_map<std::string,
+                       std::shared_ptr<const common_control_vector_data>>
+      control_vectors_;
 };
 
 // Model interface - encapsulates context and text generation

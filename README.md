@@ -9,6 +9,8 @@ Building blocks for **local** agents in C++.
 
 - **[Context Engineering](./examples/context-engineering/README.md)** - Use callbacks to manipulate the context between iterations of the agent loop.
 
+- **[Control Vector](./examples/control-vector/README.md)** - Steer a model with a GGUF control vector at a configurable scale.
+
 - **[Grammar](./examples/grammar/README.md)** - Constrain model output to a GBNF grammar so every response matches a fixed structure.
 
 - **[LoRA](./examples/lora/README.md)** - Apply a GGUF LoRA adapter to a model with a configurable scale.
@@ -105,6 +107,28 @@ Multiple adapters may be stacked by adding more entries; each is scaled independ
 
 > [!NOTE]
 > Prompt cache files do not record which adapters were active when they were created. If you use `load_or_create_cache`, use a separate cache file for each adapter setup (paths and scales), or delete the cache after changing adapters; otherwise the stale cache is silently reused.
+
+### Control vectors
+
+Each `Model` can apply [control vectors](https://github.com/ggml-org/llama.cpp/tree/master/tools/cvector-generator) (GGUF) to steer its behavior without changing the shared weights:
+
+```cpp
+ModelConfig config;
+config.control_vectors = {
+    { "path/to/vector.gguf", 0.8F },  // path, scale (defaults to 1.0)
+};
+config.control_vector_layer_start = 10;  // optional, inclusive, 1-based
+config.control_vector_layer_end = 31;    // optional, inclusive
+```
+
+When the layer range is left unset it covers layer 1 through the model's last layer. Explicit values must satisfy `1 <= start <= end <= n_layer`; otherwise creating the `Model` throws a `ModelError` that names the offending value. The range is checked whenever either bound is set, even if no vectors are configured.
+
+Each vector file is parsed once per `ModelWeights` and cached, so `Model` instances sharing weights can use the same file at different scales without re-reading it. The cache is keyed by canonical path (so `./v.gguf` and `v.gguf` share an entry) and is not refreshed if the file changes while the weights are alive. Entries with a scale of `0` are still loaded and validated but have no effect. A vector generated for a different model (mismatched embedding size) is rejected with a `ModelError` that names the file.
+
+> [!NOTE]
+> Prompt cache files do not record which control vectors were active when they were created. If you use `load_or_create_cache`, use a separate cache file for each control vector setup (paths, scales and layer range), or delete the cache after changing it; otherwise the stale cache is silently reused.
+
+See the [Control Vector example](./examples/control-vector/README.md) to generate a vector and try it.
 
 ## Tools
 
